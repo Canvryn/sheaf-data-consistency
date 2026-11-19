@@ -1,0 +1,11 @@
+__pycache__/
+.pytest_cache/
+.venv/
+*.egg-info/
+build/
+dist/
+*.pyc
+data/m5/
+results/forecasting/
+results/*.png
+notes/

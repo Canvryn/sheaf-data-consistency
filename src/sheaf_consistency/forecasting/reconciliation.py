@@ -1,0 +1,251 @@
+"""Least-squares reconciliation on the coherent subspace of an aggregation sheaf."""
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.optimize import lsq_linear
+from scipy.sparse import csr_matrix, diags, vstack
+from scipy.sparse.linalg import LinearOperator, aslinearoperator, lsmr
+
+from sheaf_consistency.forecasting.aggregation import AggregationSheaf
+
+
+_LSMR_CONVERGED = (0, 1, 2, 4, 5)
+
+
+@dataclass(frozen=True)
+class ForecastErrorCovariance:
+    """Shrinkage estimate represented as diag(diagonal) + factors @ factors.T."""
+
+    variances: np.ndarray
+    diagonal: np.ndarray
+    factors: np.ndarray
+
+
+def estimate_covariance(
+    errors: np.ndarray, shrinkage: float = 0.5
+) -> ForecastErrorCovariance:
+    """Estimate a positive definite forecast-error covariance from past errors."""
+    errors = np.asarray(errors, dtype=float)
+    if errors.ndim != 2 or len(errors) < 2 or not np.isfinite(errors).all():
+        raise ValueError("Expected at least two finite rows of calibration errors.")
+    if not 0.0 < shrinkage <= 1.0:
+        raise ValueError("Covariance shrinkage must be in (0, 1].")
+
+    centered = (errors - errors.mean(axis=0)).T / np.sqrt(len(errors) - 1)
+    sample_variances = np.einsum("ij,ij->i", centered, centered)
+    positive = sample_variances[sample_variances > 0]
+    typical = np.median(positive) if positive.size else 1.0
+    variances = np.maximum(sample_variances, max(typical * 1e-6, np.finfo(float).tiny))
+    factors = centered * np.sqrt(1 - shrinkage) if shrinkage < 1 else centered[:, :0]
+    return ForecastErrorCovariance(variances, shrinkage * variances, factors)
+
+
+def exact_reconcile(
+    sheaf: AggregationSheaf,
+    forecasts: np.ndarray,
+    precision: np.ndarray | None = None,
+    *,
+    nonnegative: bool = False,
+) -> np.ndarray:
+    """Fit bottom forecasts with optional diagonal precision and a zero lower bound.
+
+    Return coherent forecasts via the summing matrix. NaN forecasts are
+    unobserved. Set nonnegative=True to impose the bound on the bottom forecasts.
+    """
+    values, weights, was_vector = _observations(sheaf.n_series, forecasts, precision)
+    result = np.empty_like(values)
+    for day in range(values.shape[1]):
+        scale = weights[:, day]
+        if nonnegative:
+            # A common precision factor has no effect on the minimizer.
+            scale = scale / scale.max()
+        design = sheaf.summing.multiply(scale[:, None]).tocsr()
+        bottom = _least_squares(design, scale * values[:, day], nonnegative=nonnegative)
+        result[:, day] = sheaf.summing @ bottom
+    return result[:, 0] if was_vector else result
+
+
+def soft_reconcile(
+    sheaf: AggregationSheaf,
+    forecasts: np.ndarray,
+    regularization: float,
+    precision: np.ndarray | None = None,
+    *,
+    normalize_rows: bool = True,
+) -> np.ndarray:
+    """Fit with the incidence penalty or a scale-matched raw-constraint control."""
+    if not np.isfinite(regularization) or regularization < 0:
+        raise ValueError("Regularization must be finite and nonnegative.")
+    values, weights, was_vector = _observations(sheaf.n_series, forecasts, precision)
+    if regularization == 0:
+        result = np.where(weights > 0, values, 0.0)
+        return result[:, 0] if was_vector else result
+    constraints = sheaf.normalized_constraints
+    if not normalize_rows:
+        raw = sheaf.constraints
+        mean_squared_row_norm = np.dot(raw.data, raw.data) / raw.shape[0]
+        constraints = raw / np.sqrt(mean_squared_row_norm)
+    penalty = np.sqrt(regularization) * constraints
+    zeros = np.zeros(penalty.shape[0])
+    result = np.empty_like(values)
+    for day in range(values.shape[1]):
+        scale = weights[:, day]
+        design = vstack((diags(scale), penalty), format="csr")
+        result[:, day] = _least_squares(design, np.concatenate((scale * values[:, day], zeros)))
+    return result[:, 0] if was_vector else result
+
+
+def mint_reconcile(
+    sheaf: AggregationSheaf, forecasts: np.ndarray, covariance: ForecastErrorCovariance
+) -> np.ndarray:
+    """MinT/GLS with a shrinkage covariance, using a matrix-free augmented solve."""
+    diagonal = np.asarray(covariance.diagonal, dtype=float)
+    factors = np.asarray(covariance.factors, dtype=float)
+    if (diagonal.shape != (sheaf.n_series,) or factors.ndim != 2
+            or factors.shape[0] != sheaf.n_series or not np.isfinite(diagonal).all()
+            or not np.isfinite(factors).all() or np.any(diagonal <= 0)):
+        raise ValueError("Covariance must have the correct shape and a positive finite diagonal.")
+    if not factors.shape[1]:
+        return exact_reconcile(sheaf, forecasts, 1.0 / diagonal)
+
+    # The auxiliary forecast errors have a unit quadratic penalty. Eliminating
+    # them gives the precision of the observed block of diag(diagonal) + U U.T.
+    values, weights, was_vector = _observations(sheaf.n_series, forecasts, 1.0 / diagonal)
+    result = np.empty_like(values)
+    n_factors = factors.shape[1]
+    zeros = np.zeros(n_factors)
+    for day in range(values.shape[1]):
+        scale = weights[:, day]
+        scaled_sum = sheaf.summing.multiply(scale[:, None]).tocsr()
+        scaled_factors = factors * scale[:, None]
+        bottom = _mint_bottom(scaled_sum, scaled_factors, scale * values[:, day], zeros)
+        result[:, day] = sheaf.summing @ bottom
+    return result[:, 0] if was_vector else result
+
+
+def _mint_bottom(
+    summing: csr_matrix, factors: np.ndarray, observations: np.ndarray, zeros: np.ndarray
+) -> np.ndarray:
+    n_series, n_bottom = summing.shape
+    n_factors = factors.shape[1]
+
+    def matvec(vector: np.ndarray) -> np.ndarray:
+        auxiliary = vector[n_bottom:]
+        return np.concatenate((summing @ vector[:n_bottom] - factors @ auxiliary, auxiliary))
+
+    def rmatvec(vector: np.ndarray) -> np.ndarray:
+        series = vector[:n_series]
+        return np.concatenate((summing.T @ series, vector[n_series:] - factors.T @ series))
+
+    design = LinearOperator(
+        (n_series + n_factors, n_bottom + n_factors),
+        matvec=matvec, rmatvec=rmatvec, dtype=float,
+    )
+    column_norms = np.concatenate((
+        _column_norms(summing),
+        np.sqrt(1 + np.einsum("ij,ij->j", factors, factors)),
+    ))
+    solution = _least_squares(design, np.concatenate((observations, zeros)), column_norms)
+    return solution[:n_bottom]
+
+
+def _observations(
+    n_series: int, forecasts: np.ndarray, precision: np.ndarray | None
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    values = np.asarray(forecasts, dtype=float)
+    was_vector = values.ndim == 1
+    if was_vector:
+        values = values[:, None]
+    if values.ndim != 2 or values.shape[0] != n_series or not values.shape[1]:
+        raise ValueError("Expected one row per series and at least one horizon.")
+    if np.isinf(values).any():
+        raise ValueError("Forecasts must be finite or NaN for missing values.")
+    precision = np.ones(n_series) if precision is None else np.asarray(precision, dtype=float)
+    if precision.shape != (n_series,) or not np.isfinite(precision).all() or (precision < 0).any():
+        raise ValueError("Expected one nonnegative finite precision per series.")
+
+    observed = np.isfinite(values)
+    weights = observed * np.sqrt(precision[:, None])
+    if not np.all(np.any(weights > 0, axis=0)):
+        raise ValueError("Each horizon needs at least one forecast with positive precision.")
+    return np.where(observed, values, 0.0), weights, was_vector
+
+
+def _column_norms(matrix: csr_matrix) -> np.ndarray:
+    return np.sqrt(np.asarray(matrix.power(2).sum(axis=0)).ravel())
+
+
+def _least_squares(
+    design: csr_matrix | LinearOperator,
+    rhs: np.ndarray,
+    norms: np.ndarray | None = None,
+    *,
+    nonnegative: bool = False,
+) -> np.ndarray:
+    if norms is None:
+        norms = _column_norms(design)
+    scale = np.divide(1.0, norms, out=np.ones_like(norms), where=norms > 0)
+    scaled = aslinearoperator(design) @ aslinearoperator(diags(scale, format="csr"))
+    maxiter = min(10_000, max(100, 4 * scaled.shape[1]))
+    rhs_scale = 1.0
+    if nonnegative:
+        # Scale the target so the solver tolerance is independent of forecast units.
+        rhs_scale = np.max(np.abs(rhs))
+        if rhs_scale == 0:
+            return np.zeros_like(scale)
+        target = rhs / rhs_scale
+        if isinstance(design, csr_matrix):
+            candidate = _try_sparse_bounded_fit(design.multiply(scale).tocsr(), target, maxiter)
+            if candidate is not None:
+                return (scale * candidate) * rhs_scale
+        bounded = lsq_linear(
+            scaled, target, bounds=(0.0, np.inf),
+            tol=1e-12, lsq_solver="lsmr", lsmr_tol=1e-13, lsmr_maxiter=maxiter,
+        )
+        if not bounded.success:
+            raise RuntimeError(f"Nonnegative least squares did not converge. {bounded.message}")
+        if bounded.status != 3:
+            return (scale * bounded.x) * rhs_scale
+        # SciPy takes a shortcut when the initial LSMR fit is already feasible.
+        result = bounded.unbounded_sol
+    else:
+        result = lsmr(scaled, rhs, atol=1e-10, btol=1e-10, conlim=1e10, maxiter=maxiter)
+    if result[1] not in _LSMR_CONVERGED:
+        raise RuntimeError(f"LSMR stopped with status {result[1]} after {result[2]} iterations.")
+    return (scale * result[0]) * rhs_scale
+
+
+def _try_sparse_bounded_fit(
+    design: csr_matrix, target: np.ndarray, maxiter: int
+) -> np.ndarray | None:
+    """Try restricted sparse fits and accept only a bound-optimal candidate."""
+    solver_options = dict(atol=1e-13, btol=1e-13, conlim=1e10, maxiter=maxiter)
+    initial, status, *_ = lsmr(design, target, **solver_options)
+    if status not in _LSMR_CONVERGED:
+        return None
+
+    transpose = design.T
+    gradient_tolerance = 1e-10 * max(1.0, float(np.max(np.abs(transpose @ target))))
+    if (initial >= 0).all():
+        gradient = transpose @ (design @ initial - target)
+        return initial if np.max(np.abs(gradient)) <= gradient_tolerance else None
+
+    columns = design.tocsc()
+    free = initial > 0
+    for _ in range(12):
+        point = np.zeros_like(initial)
+        if free.any():
+            restricted, status, *_ = lsmr(columns[:, free].tocsr(), target, **solver_options)
+            if status not in _LSMR_CONVERGED:
+                return None
+            point[free] = restricted
+        # Free coordinates need zero gradient. At a zero bound the gradient
+        # must be nonnegative, since an increase is the only feasible move.
+        gradient = transpose @ (design @ point - target)
+        pivot = (free & (point < 0)) | (~free & (gradient < -gradient_tolerance))
+        if not pivot.any():
+            stationarity = np.max(np.abs(gradient[free]), initial=0.0)
+            return point if stationarity <= gradient_tolerance else None
+        free ^= pivot
+    return None
