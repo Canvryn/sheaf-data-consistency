@@ -123,10 +123,16 @@ r^\top(D+UU^\top)^{-1}r
 $$
 
 This uses the thin calibration factor and avoids storing a dense series by
-series covariance. For missing forecasts, the data fit uses observed rows
-only. In MinT this is the corresponding principal submatrix of
-$\widehat\Sigma$. A horizon with at least one positive-precision observation
-can still leave some forecasts underdetermined. In that case the solver
-selects a minimum-norm solution in scaled coordinates. The benchmark masks
-intermediate forecasts and keeps the inputs required by bottom-up and
-top-down.
+series covariance. Pass `nonnegative=True` to `mint_reconcile` to impose
+$b\geq 0$ in the augmented solve. The auxiliary variables $q$ can take either
+sign and keep their quadratic penalty. Returning $Sb$ makes every aggregate
+the sum of nonnegative bottom forecasts. With diagonal covariance, this
+reduces to bounded weighted least squares.
+
+For missing forecasts, the data fit uses observed rows only. In MinT this
+uses the corresponding principal submatrix of $\widehat\Sigma$. A horizon
+with at least one positive-precision observation can still leave some
+forecasts underdetermined. For unconstrained reconciliation, LSMR selects
+a minimum-norm solution in scaled coordinates. A bounded fit can also have
+multiple minimizers. The benchmark masks intermediate forecasts and keeps
+the inputs required by bottom-up and top-down.

@@ -4,11 +4,13 @@ import json
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 import pytest
+from scipy.optimize import nnls
 
 from sheaf_consistency.forecasting.aggregation import aggregation_sheaf
 from sheaf_consistency.forecasting.data import synthetic_sales
 from sheaf_consistency.forecasting.experiment import backtest_origins, run_backtest
 from sheaf_consistency.forecasting.reconciliation import (
+    ForecastErrorCovariance,
     estimate_covariance,
     exact_reconcile,
     mint_reconcile,
@@ -176,6 +178,62 @@ def test_mint_matches_dense_generalized_least_squares(missing):
     target = np.linalg.solve(cholesky, y[observed])
     expected = summing @ np.linalg.lstsq(design, target, rcond=None)[0]
     assert_allclose(mint_reconcile(sheaf, y, estimated), expected, atol=1e-8, rtol=1e-8)
+
+
+@pytest.mark.parametrize("forecasts", ([1.0, 10.0, 2.0], [10.0, np.nan, 3.0]), ids=["complete", "missing"])
+def test_nonnegative_mint_matches_dense_bounded_reference(forecasts):
+    sheaf = aggregation_sheaf(2, [(0, 1)])
+    y = np.asarray(forecasts)
+    diagonal = np.array([0.25, 2.0, 0.5])
+    factors = np.array([[1.0, 1.0], [0.5, -0.2], [-2.0, 0.8]])
+    covariance = ForecastErrorCovariance(diagonal + (factors**2).sum(axis=1), diagonal, factors)
+
+    observed = np.isfinite(y)
+    observed_factors = factors[observed]
+    observed_covariance = np.diag(diagonal[observed]) + observed_factors @ observed_factors.T
+    summing = sheaf.summing.toarray()[observed]
+    cholesky = np.linalg.cholesky(observed_covariance)
+    design = np.linalg.solve(cholesky, summing)
+    target = np.linalg.solve(cholesky, y[observed])
+    expected_bottom, _ = nnls(design, target)
+    expected_auxiliary = observed_factors.T @ np.linalg.solve(
+        observed_covariance, summing @ expected_bottom - y[observed]
+    )
+    # This fixture exercises both an active forecast bound and signed auxiliary variables.
+    assert np.any(mint_reconcile(sheaf, y, covariance)[:sheaf.n_bottom] < 0)
+    assert np.any(expected_auxiliary < 0)
+
+    reconciled = mint_reconcile(sheaf, y, covariance, nonnegative=True)
+
+    assert_allclose(reconciled, sheaf.summing @ expected_bottom, atol=1e-8, rtol=1e-8)
+    assert np.all(reconciled >= 0)
+    assert_allclose(sheaf.constraints @ reconciled, [0.0], atol=1e-10)
+
+
+def test_nonnegative_mint_preserves_feasible_unconstrained_forecasts():
+    sheaf = aggregation_sheaf(2, [(0, 1)])
+    diagonal = np.array([0.25, 2.0, 0.5])
+    factors = np.array([[1.0, 1.0], [0.5, -0.2], [-2.0, 0.8]])
+    covariance = ForecastErrorCovariance(diagonal + (factors**2).sum(axis=1), diagonal, factors)
+    forecasts = np.array([[10, 4], [14, 7], [30, 11]])
+    expected = mint_reconcile(sheaf, forecasts, covariance)
+
+    assert np.all(expected > 0)
+    assert_allclose(
+        mint_reconcile(sheaf, forecasts, covariance, nonnegative=True), expected, atol=1e-8, rtol=1e-8
+    )
+
+
+def test_nonnegative_mint_matches_bounded_wls_with_diagonal_covariance():
+    sheaf = aggregation_sheaf(2, [(0, 1)])
+    diagonal = np.array([0.5, 1 / 3, 1.0])
+    covariance = ForecastErrorCovariance(diagonal, diagonal, np.empty((sheaf.n_series, 0)))
+    forecasts = np.array([[1.0, 10.0], [10.0, np.nan], [2.0, 3.0]])
+
+    assert_array_equal(
+        mint_reconcile(sheaf, forecasts, covariance, nonnegative=True),
+        exact_reconcile(sheaf, forecasts, 1.0 / diagonal, nonnegative=True),
+    )
 
 
 def test_holdout_values_change_scores_without_changing_forecast_diagnostics():

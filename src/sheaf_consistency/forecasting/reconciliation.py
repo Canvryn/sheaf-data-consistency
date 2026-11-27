@@ -97,9 +97,17 @@ def soft_reconcile(
 
 
 def mint_reconcile(
-    sheaf: AggregationSheaf, forecasts: np.ndarray, covariance: ForecastErrorCovariance
+    sheaf: AggregationSheaf,
+    forecasts: np.ndarray,
+    covariance: ForecastErrorCovariance,
+    *,
+    nonnegative: bool = False,
 ) -> np.ndarray:
-    """MinT/GLS with a shrinkage covariance, using a matrix-free augmented solve."""
+    """Reconcile with a shrinkage covariance and optional nonnegative forecasts.
+
+    The matrix-free solve bounds the bottom forecasts when requested. The
+    auxiliary variables representing correlated errors are unconstrained.
+    """
     diagonal = np.asarray(covariance.diagonal, dtype=float)
     factors = np.asarray(covariance.factors, dtype=float)
     if (diagonal.shape != (sheaf.n_series,) or factors.ndim != 2
@@ -107,7 +115,7 @@ def mint_reconcile(
             or not np.isfinite(factors).all() or np.any(diagonal <= 0)):
         raise ValueError("Covariance must have the correct shape and a positive finite diagonal.")
     if not factors.shape[1]:
-        return exact_reconcile(sheaf, forecasts, 1.0 / diagonal)
+        return exact_reconcile(sheaf, forecasts, 1.0 / diagonal, nonnegative=nonnegative)
 
     # The auxiliary forecast errors have a unit quadratic penalty. Eliminating
     # them gives the precision of the observed block of diag(diagonal) + U U.T.
@@ -119,13 +127,20 @@ def mint_reconcile(
         scale = weights[:, day]
         scaled_sum = sheaf.summing.multiply(scale[:, None]).tocsr()
         scaled_factors = factors * scale[:, None]
-        bottom = _mint_bottom(scaled_sum, scaled_factors, scale * values[:, day], zeros)
+        bottom = _mint_bottom(
+            scaled_sum, scaled_factors, scale * values[:, day], zeros, nonnegative=nonnegative
+        )
         result[:, day] = sheaf.summing @ bottom
     return result[:, 0] if was_vector else result
 
 
 def _mint_bottom(
-    summing: csr_matrix, factors: np.ndarray, observations: np.ndarray, zeros: np.ndarray
+    summing: csr_matrix,
+    factors: np.ndarray,
+    observations: np.ndarray,
+    zeros: np.ndarray,
+    *,
+    nonnegative: bool,
 ) -> np.ndarray:
     n_series, n_bottom = summing.shape
     n_factors = factors.shape[1]
@@ -146,7 +161,13 @@ def _mint_bottom(
         _column_norms(summing),
         np.sqrt(1 + np.einsum("ij,ij->j", factors, factors)),
     ))
-    solution = _least_squares(design, np.concatenate((observations, zeros)), column_norms)
+    solution = _least_squares(
+        design,
+        np.concatenate((observations, zeros)),
+        column_norms,
+        nonnegative=nonnegative,
+        unconstrained_tail=n_factors,
+    )
     return solution[:n_bottom]
 
 
@@ -182,7 +203,9 @@ def _least_squares(
     norms: np.ndarray | None = None,
     *,
     nonnegative: bool = False,
+    unconstrained_tail: int = 0,
 ) -> np.ndarray:
+    """Apply the optional zero lower bound before the unconstrained tail."""
     if norms is None:
         norms = _column_norms(design)
     scale = np.divide(1.0, norms, out=np.ones_like(norms), where=norms > 0)
@@ -195,12 +218,16 @@ def _least_squares(
         if rhs_scale == 0:
             return np.zeros_like(scale)
         target = rhs / rhs_scale
-        if isinstance(design, csr_matrix):
+        lower_bound: float | np.ndarray = 0.0
+        if unconstrained_tail:
+            lower_bound = np.zeros(scaled.shape[1])
+            lower_bound[-unconstrained_tail:] = -np.inf
+        elif isinstance(design, csr_matrix):
             candidate = _try_sparse_bounded_fit(design.multiply(scale).tocsr(), target, maxiter)
             if candidate is not None:
                 return (scale * candidate) * rhs_scale
         bounded = lsq_linear(
-            scaled, target, bounds=(0.0, np.inf),
+            scaled, target, bounds=(lower_bound, np.inf),
             tol=1e-12, lsq_solver="lsmr", lsmr_tol=1e-13, lsmr_maxiter=maxiter,
         )
         if not bounded.success:
