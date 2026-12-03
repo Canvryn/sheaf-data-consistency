@@ -136,6 +136,45 @@ feasibility before accepting a candidate. The new solve matched the
 original fit objective on both sample windows within numerical tolerance.
 See [reproduction commands](forecasting_experiments.md#nonnegative-wls-comparison).
 
+## Nonnegative MinT on M5
+
+The seed-42 sample passed the coherence, nonnegativity, and fitting-objective
+checks before the run advanced from 210 sampled series to 42,840 full-panel
+series. The three methods used identical base forecasts, shrinkage
+covariance estimates, and WRMSSE weights within each window.
+The restricted solver matched the original bounded solver's objective
+within a relative tolerance of $10^{-7}$ in both sample windows.
+
+| Panel | Window | Method | WRMSSE | Negative cells | Maximum gap | Seconds | Peak traced MiB |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Sample | `d_1914`–`d_1941` | Unconstrained MinT | 0.876185 | 176 | 0 | 0.089 | 0.339 |
+| Sample | `d_1914`–`d_1941` | Bounded MinT | **0.876047** | 0 | 0 | 0.239 | 0.329 |
+| Sample | `d_1914`–`d_1941` | Clipped MinT | 0.876232 | 0 | 0 | 0.089 | 0.324 |
+| Sample | `d_1942`–`d_1969` | Unconstrained MinT | 0.808490 | 216 | 0 | 0.080 | 0.323 |
+| Sample | `d_1942`–`d_1969` | Bounded MinT | 0.810163 | 0 | 0 | 0.314 | 0.327 |
+| Sample | `d_1942`–`d_1969` | Clipped MinT | **0.806189** | 0 | 0 | 0.081 | 0.323 |
+| Full | `d_1914`–`d_1941` | Unconstrained MinT | 0.741556 | 111,764 | 0 | 21.49 | 53.8 |
+| Full | `d_1914`–`d_1941` | Bounded MinT | **0.722105** | 0 | 0 | 51.81 | 53.7 |
+| Full | `d_1914`–`d_1941` | Clipped MinT | 0.728211 | 0 | 0 | 23.41 | 53.7 |
+| Full | `d_1942`–`d_1969` | Unconstrained MinT | 0.690204 | 94,932 | 0 | 9.92 | 53.7 |
+| Full | `d_1942`–`d_1969` | Bounded MinT | **0.688449** | 0 | 0 | 28.88 | 53.7 |
+| Full | `d_1942`–`d_1969` | Clipped MinT | 0.691802 | 0 | 0 | 9.22 | 53.7 |
+
+Negative counts cover all series and forecast days. Each method solved
+the seven distinct base forecast columns and expanded the result to all
+28 days. Timings measure reconciliation on one BLAS thread, including
+the unconstrained fit used by the clipping method. The earlier full-panel
+benchmark solved each lead separately. Peak memory measures traced
+Python/NumPy allocations during reconciliation in a separate pass that
+reproduced the forecast metrics.
+
+Bounded MinT had the lowest full-panel WRMSSE in both windows. It reduced
+the covariance-weighted adjustment by 46.4% and 14.9% relative to clipping
+and took 2.4 and 2.9 times as long as unconstrained MinT. On the final
+sample window, clipping had the lowest WRMSSE, and bounded MinT made the
+smaller adjustment of the two nonnegative methods. See
+[reproduction commands](forecasting_experiments.md#nonnegative-mint-comparison).
+
 ## Reproducibility, memory, and scale
 
 The checked runs used Windows, Python 3.11.5, NumPy 1.26.1, SciPy 1.11.4,
@@ -172,11 +211,6 @@ and revenue weights using its six items, so its scores apply to that
 selected panel. The full benchmark uses the published competition outcomes
 as holdouts and fits simple sales-only base models.
 
-The MinT benchmark uses an unconstrained fit. Full-panel MinT produced
-94,932 negative forecast cells out of 1,199,520 in the final window,
-about 7.9%. The WLS comparison tested nonnegativity with diagonal
-precision. Extending the bounds to MinT would test the accuracy and runtime
-of nonnegative fits with a covariance model that includes correlations.
 For the sheaf-specific question, the strongest follow-up is to mask
 entire groups and test whether weighting their local constraints by
 independently estimated reliability helps at matched coherence. The

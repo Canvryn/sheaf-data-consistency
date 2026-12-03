@@ -222,10 +222,10 @@ def _least_squares(
         if unconstrained_tail:
             lower_bound = np.zeros(scaled.shape[1])
             lower_bound[-unconstrained_tail:] = -np.inf
-        elif isinstance(design, csr_matrix):
-            candidate = _try_sparse_bounded_fit(design.multiply(scale).tocsr(), target, maxiter)
-            if candidate is not None:
-                return (scale * candidate) * rhs_scale
+        fast_design = design.multiply(scale).tocsr() if isinstance(design, csr_matrix) else scaled
+        candidate = _try_bounded_fit(fast_design, target, maxiter, unconstrained_tail)
+        if candidate is not None:
+            return (scale * candidate) * rhs_scale
         bounded = lsq_linear(
             scaled, target, bounds=(lower_bound, np.inf),
             tol=1e-12, lsq_solver="lsmr", lsmr_tol=1e-13, lsmr_maxiter=maxiter,
@@ -243,10 +243,10 @@ def _least_squares(
     return (scale * result[0]) * rhs_scale
 
 
-def _try_sparse_bounded_fit(
-    design: csr_matrix, target: np.ndarray, maxiter: int
+def _try_bounded_fit(
+    design: csr_matrix | LinearOperator, target: np.ndarray, maxiter: int, unconstrained_tail: int
 ) -> np.ndarray | None:
-    """Try restricted sparse fits and accept only a bound-optimal candidate."""
+    """Try restricted fits and accept only a feasible, stationary candidate."""
     solver_options = dict(atol=1e-13, btol=1e-13, conlim=1e10, maxiter=maxiter)
     initial, status, *_ = lsmr(design, target, **solver_options)
     if status not in _LSMR_CONVERGED:
@@ -254,25 +254,48 @@ def _try_sparse_bounded_fit(
 
     transpose = design.T
     gradient_tolerance = 1e-10 * max(1.0, float(np.max(np.abs(transpose @ target))))
-    if (initial >= 0).all():
+    # MinT's trailing covariance variables are free to take either sign.
+    bounded = np.arange(design.shape[1]) < design.shape[1] - unconstrained_tail
+    if (initial[bounded] >= 0).all():
         gradient = transpose @ (design @ initial - target)
         return initial if np.max(np.abs(gradient)) <= gradient_tolerance else None
 
-    columns = design.tocsc()
-    free = initial > 0
+    columns = design.tocsc() if isinstance(design, csr_matrix) else None
+    free = ~bounded | (initial > 0)
+    point = initial
     for _ in range(12):
-        point = np.zeros_like(initial)
+        start = point[free] if columns is None else None
+        point.fill(0.0)
         if free.any():
-            restricted, status, *_ = lsmr(columns[:, free].tocsr(), target, **solver_options)
+            if columns is None:
+                subproblem = _restrict_columns(design, free)
+            else:
+                subproblem = columns[:, free].tocsr()
+            restricted, status, *_ = lsmr(subproblem, target, x0=start, **solver_options)
             if status not in _LSMR_CONVERGED:
                 return None
             point[free] = restricted
         # Free coordinates need zero gradient. At a zero bound the gradient
         # must be nonnegative, since an increase is the only feasible move.
         gradient = transpose @ (design @ point - target)
-        pivot = (free & (point < 0)) | (~free & (gradient < -gradient_tolerance))
+        pivot = (free & bounded & (point < 0)) | (~free & (gradient < -gradient_tolerance))
         if not pivot.any():
             stationarity = np.max(np.abs(gradient[free]), initial=0.0)
             return point if stationarity <= gradient_tolerance else None
         free ^= pivot
     return None
+
+
+def _restrict_columns(design: LinearOperator, free: np.ndarray) -> LinearOperator:
+    """Expose only the free variables to the matrix-free least-squares solver."""
+    def matvec(vector: np.ndarray) -> np.ndarray:
+        point = np.zeros(design.shape[1])
+        point[free] = vector.ravel()
+        return design @ point
+
+    def rmatvec(vector: np.ndarray) -> np.ndarray:
+        return (design.T @ vector)[free]
+
+    return LinearOperator(
+        (design.shape[0], int(np.count_nonzero(free))), matvec=matvec, rmatvec=rmatvec, dtype=design.dtype
+    )

@@ -30,6 +30,7 @@ def main() -> None:
     comparison = parser.add_mutually_exclusive_group()
     comparison.add_argument("--compare-raw-penalty", action="store_true", help="Test a scale-matched raw-constraint penalty")
     comparison.add_argument("--compare-wls-bounds", action="store_true", help="Compare unconstrained, bounded, and clipped WLS")
+    comparison.add_argument("--compare-mint-bounds", action="store_true", help="Compare unconstrained, bounded, and clipped MinT")
     parser.add_argument("--missing-rate", type=float, default=0.15)
     parser.add_argument("--noise-scale", type=float, default=0.5)
     parser.add_argument("--profile-memory", action="store_true", help="Measure traced allocations during each solve")
@@ -54,6 +55,7 @@ def main() -> None:
         args.shrinkage, args.missing_rate, args.noise_scale, args.seed, weights,
         args.profile_memory, compare_raw_penalty=args.compare_raw_penalty,
         compare_wls_bounds=args.compare_wls_bounds,
+        compare_mint_bounds=args.compare_mint_bounds,
     )
     report["source"] = name
     if args.m5:

@@ -151,3 +151,41 @@ during each method. The peak includes the loaded panel and Python process.
 On Windows, use `python scripts/measure_wls_working_set.py` for the
 seeded sample or add `--full` for the full panel. The driver writes
 per-window JSON to `results/forecasting/`.
+
+## Nonnegative MinT comparison
+
+`--compare-mint-bounds` compares unconstrained MinT, MinT with zero lower
+bounds on the bottom forecasts, and clipping followed by reaggregation.
+Within each window the methods share base forecasts, the shrinkage
+covariance estimated from training errors, and WRMSSE evaluation weights.
+The clipping method includes the full unconstrained solve in its timing.
+
+For bounded MinT, the solver starts with the unconstrained fit and refits
+the variables that are free to move. The auxiliary variables representing
+correlated forecast errors stay free. A candidate is accepted after
+checking feasibility and the objective gradient. The trust-region solver
+remains the fallback.
+
+The JSON field `mint_objective` sums the covariance-weighted squared
+adjustment from the base forecasts over the forecast days. For a day with
+missing forecasts, it uses the covariance submatrix for the observed rows.
+WRMSSE measures accuracy on held-out sales. Identical forecast columns are
+solved once per method and expanded before scoring all 28 days. The clean
+base models repeat weekly, so each method solves at most seven times per
+window.
+
+Run the seed-42 sample first. Check full forecast and constraint coverage,
+a maximum aggregation gap of at most $10^{-8}$ sales units, and zero negative
+cells for both nonnegative methods. The fitting objective should increase
+from unconstrained MinT to bounded MinT to clipping, allowing ties and
+numerical tolerance. Then run the full panel for both windows.
+
+```powershell
+$env:OPENBLAS_NUM_THREADS='1'
+$env:OMP_NUM_THREADS='1'
+python scripts/run_forecast_reconciliation.py --m5 data/m5/m5.zip --competition-holdout --compare-mint-bounds --missing-rate 0 --noise-scale 0 --out results/forecasting/m5-mint-sample.json
+python scripts/run_forecast_reconciliation.py --m5 data/m5/m5.zip --competition-holdout --compare-mint-bounds --missing-rate 0 --noise-scale 0 --items-per-category 0 --out results/forecasting/m5-mint-full.json
+```
+
+Repeat each command with `--profile-memory` and a distinct output filename
+to measure peak traced allocations separately from runtime.

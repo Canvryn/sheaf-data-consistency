@@ -10,6 +10,7 @@ import numpy as np
 
 from sheaf_consistency.forecasting.data import SalesPanel
 from sheaf_consistency.forecasting.reconciliation import (
+    ForecastErrorCovariance,
     estimate_covariance,
     exact_reconcile,
     mint_reconcile,
@@ -84,7 +85,10 @@ def run_backtest(
     profile_memory: bool = False,
     compare_raw_penalty: bool = False,
     compare_wls_bounds: bool = False,
+    compare_mint_bounds: bool = False,
 ) -> dict:
+    if compare_mint_bounds and (compare_wls_bounds or compare_raw_penalty):
+        raise ValueError("The MinT bounds comparison requires its own run.")
     if not 0 <= missing_rate <= 1 or not np.isfinite(noise_scale) or noise_scale < 0:
         raise ValueError("Missing rate must be in [0, 1] and noise scale must be finite and nonnegative.")
     if horizon < 1 or not origins or min(origins) < 28 + 4 * horizon or max(origins) + horizon > panel.sales.shape[1]:
@@ -141,6 +145,21 @@ def run_backtest(
                     ),
                     "Clipped WLS": lambda: sheaf.summing @ np.maximum(wls()[:sheaf.n_bottom], 0.0),
                 }
+            elif compare_mint_bounds:
+                distinct, restore = _distinct_forecast_columns(observations)
+
+                def mint(nonnegative: bool = False) -> np.ndarray:
+                    return mint_reconcile(sheaf, distinct, covariance, nonnegative=nonnegative)
+
+                def clipped_mint() -> np.ndarray:
+                    bottom = mint()[:sheaf.n_bottom]
+                    return (sheaf.summing @ np.maximum(bottom, 0.0))[:, restore]
+
+                methods = {
+                    "MinT": lambda: mint()[:, restore],
+                    "Bounded MinT": lambda: mint(nonnegative=True)[:, restore],
+                    "Clipped MinT": clipped_mint,
+                }
             else:
                 methods = {
                     "Base": lambda: observations,
@@ -166,6 +185,8 @@ def run_backtest(
                 if compare_wls_bounds:
                     residual = np.where(np.isfinite(observations), forecast - observations, 0.0)
                     scores["wls_objective"] = float(np.sum(relative_precision[:, None] * residual ** 2))
+                elif compare_mint_bounds:
+                    scores["mint_objective"] = _mint_objective(forecast, observations, covariance)
                 rows.append({
                     "origin": origin,
                     "through": origin + horizon,
@@ -196,6 +217,40 @@ def run_backtest(
         "diagnostics": diagnostics,
         "results": rows,
     }
+
+
+def _distinct_forecast_columns(forecasts: np.ndarray) -> tuple[np.ndarray, list[int]]:
+    """Solve identical leads once and retain the indices to restore their order."""
+    indices = []
+    restore = []
+    positions: dict[bytes, int] = {}
+    for day, column in enumerate(forecasts.T):
+        key = column.tobytes()
+        if key not in positions:
+            positions[key] = len(indices)
+            indices.append(day)
+        restore.append(positions[key])
+    return forecasts[:, indices], restore
+
+
+def _mint_objective(
+    forecast: np.ndarray, observations: np.ndarray, covariance: ForecastErrorCovariance
+) -> float:
+    """Sum covariance-weighted squared residuals over observed series per lead."""
+    residuals = forecast - observations
+    observed = np.isfinite(observations)
+
+    def score(block: np.ndarray, mask: np.ndarray) -> float:
+        scale = np.sqrt(covariance.diagonal[mask, None])
+        target = block[mask] / scale
+        factors = covariance.factors[mask] / scale
+        gram = np.eye(factors.shape[1]) + factors.T @ factors
+        auxiliary = np.linalg.solve(gram, factors.T @ target)
+        return float(np.sum((target - factors @ auxiliary) ** 2) + np.sum(auxiliary ** 2))
+
+    if np.all(observed == observed[:, :1]):
+        return score(residuals, observed[:, 0])
+    return sum(score(residuals[:, day:day + 1], mask) for day, mask in enumerate(observed.T))
 
 
 def _rmsse_scale(training: np.ndarray) -> np.ndarray:

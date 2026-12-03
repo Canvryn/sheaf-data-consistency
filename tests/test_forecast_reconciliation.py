@@ -8,7 +8,12 @@ from scipy.optimize import nnls
 
 from sheaf_consistency.forecasting.aggregation import aggregation_sheaf
 from sheaf_consistency.forecasting.data import synthetic_sales
-from sheaf_consistency.forecasting.experiment import backtest_origins, run_backtest
+from sheaf_consistency.forecasting.experiment import (
+    _mint_objective,
+    backtest_origins,
+    fit_base_forecasts,
+    run_backtest,
+)
 from sheaf_consistency.forecasting.reconciliation import (
     ForecastErrorCovariance,
     estimate_covariance,
@@ -234,6 +239,47 @@ def test_nonnegative_mint_matches_bounded_wls_with_diagonal_covariance():
         mint_reconcile(sheaf, forecasts, covariance, nonnegative=True),
         exact_reconcile(sheaf, forecasts, 1.0 / diagonal, nonnegative=True),
     )
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_mint_objective_matches_dense_covariance(missing):
+    diagonal = np.array([0.25, 2.0, 0.5])
+    factors = np.array([[1.0, 1.0], [0.5, -0.2], [-2.0, 0.8]])
+    dense = np.diag(diagonal) + factors @ factors.T
+    covariance = ForecastErrorCovariance(np.diag(dense), diagonal, factors)
+    observations = np.array([[1.0, 4.0], [10.0, 7.0], [2.0, 11.0]])
+    forecast = np.array([[0.0, 4.0], [5.0, 6.0], [5.0, 10.0]])
+    if missing:
+        observations[1, 0] = np.nan
+        observations[2, 1] = np.nan
+
+    expected = 0.0
+    for fitted, base in zip(forecast.T, observations.T):
+        mask = np.isfinite(base)
+        residual = fitted[mask] - base[mask]
+        expected += residual @ np.linalg.solve(dense[np.ix_(mask, mask)], residual)
+    assert_allclose(_mint_objective(forecast, observations, covariance), expected, rtol=1e-12)
+
+
+def test_mint_bounds_comparison_clips_bottom_and_scores_all_leads():
+    panel = synthetic_sales(days=120)
+    horizon = 14
+    origin, = backtest_origins(panel.sales.shape[1], horizon, folds=1)
+    sheaf = panel.sheaf
+    base = fit_base_forecasts(panel.sales[:, :origin], horizon)
+    covariance = estimate_covariance(base.calibration_errors)
+    unconstrained = mint_reconcile(sheaf, base.forecasts, covariance)
+    clipped = sheaf.summing @ np.maximum(unconstrained[:sheaf.n_bottom], 0.0)
+    truth = panel.sales[:, origin:]
+
+    report = run_backtest(panel, [origin], horizon, missing_rate=0, noise_scale=0, compare_mint_bounds=True)
+    baseline, bounded, heuristic = report["results"]
+    assert [row["method"] for row in report["results"]] == ["MinT", "Bounded MinT", "Clipped MinT"]
+    assert baseline["negative_forecasts"] == np.count_nonzero(unconstrained < 0) > 0
+    assert bounded["negative_forecasts"] == heuristic["negative_forecasts"] == 0
+    assert_allclose(heuristic["mae"], np.abs(clipped - truth).mean(), rtol=1e-10)
+    assert_allclose([row["max_abs_gap"] for row in report["results"]], 0, atol=1e-9)
+    assert baseline["mint_objective"] < bounded["mint_objective"] < heuristic["mint_objective"]
 
 
 def test_holdout_values_change_scores_without_changing_forecast_diagnostics():
