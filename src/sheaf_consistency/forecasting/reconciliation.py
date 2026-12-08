@@ -73,10 +73,21 @@ def soft_reconcile(
     precision: np.ndarray | None = None,
     *,
     normalize_rows: bool = True,
+    constraint_weights: np.ndarray | None = None,
+    common_scaling: bool = False,
 ) -> np.ndarray:
-    """Fit with the incidence penalty or a scale-matched raw-constraint control."""
+    """Fit to the observations and penalize disagreement on the sum constraints.
+
+    Use common_scaling to minimize norm in the same coordinates across penalty
+    variants when missing forecasts leave several solutions with the same cost.
+    """
     if not np.isfinite(regularization) or regularization < 0:
         raise ValueError("Regularization must be finite and nonnegative.")
+    if constraint_weights is not None:
+        constraint_weights = np.asarray(constraint_weights, dtype=float)
+        if (constraint_weights.shape != (sheaf.constraints.shape[0],)
+                or not np.isfinite(constraint_weights).all() or (constraint_weights <= 0).any()):
+            raise ValueError("Expected one positive finite weight per constraint.")
     values, weights, was_vector = _observations(sheaf.n_series, forecasts, precision)
     if regularization == 0:
         result = np.where(weights > 0, values, 0.0)
@@ -87,12 +98,16 @@ def soft_reconcile(
         mean_squared_row_norm = np.dot(raw.data, raw.data) / raw.shape[0]
         constraints = raw / np.sqrt(mean_squared_row_norm)
     penalty = np.sqrt(regularization) * constraints
+    if constraint_weights is not None:
+        penalty = penalty.multiply(np.sqrt(constraint_weights)[:, None]).tocsr()
+    reference_norms = _column_norms(sheaf.normalized_constraints) if common_scaling else None
     zeros = np.zeros(penalty.shape[0])
     result = np.empty_like(values)
     for day in range(values.shape[1]):
         scale = weights[:, day]
         design = vstack((diags(scale), penalty), format="csr")
-        result[:, day] = _least_squares(design, np.concatenate((scale * values[:, day], zeros)))
+        norms = np.hypot(scale, reference_norms) if reference_norms is not None else None
+        result[:, day] = _least_squares(design, np.concatenate((scale * values[:, day], zeros)), norms)
     return result[:, 0] if was_vector else result
 
 

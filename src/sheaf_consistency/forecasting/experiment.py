@@ -9,6 +9,14 @@ import tracemalloc
 import numpy as np
 
 from sheaf_consistency.forecasting.data import SalesPanel
+from sheaf_consistency.forecasting.outages import (
+    SOFT_VARIANTS,
+    estimate_constraint_weights,
+    item_subtraction,
+    masked_bottom_scores,
+    matched_gap_scores,
+    store_outage_masks,
+)
 from sheaf_consistency.forecasting.reconciliation import (
     ForecastErrorCovariance,
     estimate_covariance,
@@ -86,9 +94,12 @@ def run_backtest(
     compare_raw_penalty: bool = False,
     compare_wls_bounds: bool = False,
     compare_mint_bounds: bool = False,
+    compare_store_outages: bool = False,
 ) -> dict:
     if compare_mint_bounds and (compare_wls_bounds or compare_raw_penalty):
         raise ValueError("The MinT bounds comparison requires its own run.")
+    if compare_store_outages and (compare_mint_bounds or compare_wls_bounds or compare_raw_penalty):
+        raise ValueError("The store outage comparison requires its own run.")
     if not 0 <= missing_rate <= 1 or not np.isfinite(noise_scale) or noise_scale < 0:
         raise ValueError("Missing rate must be in [0, 1] and noise scale must be finite and nonnegative.")
     if horizon < 1 or not origins or min(origins) < 28 + 4 * horizon or max(origins) + horizon > panel.sales.shape[1]:
@@ -96,11 +107,17 @@ def run_backtest(
     regularizations = tuple(sorted(set(regularizations)))
     if any(not np.isfinite(value) or value < 0 for value in regularizations):
         raise ValueError("Regularization values must be finite and nonnegative.")
+    if compare_store_outages and (not regularizations or regularizations[0] == 0):
+        raise ValueError("Store outage comparisons require positive regularization strengths.")
 
     sheaf = panel.sheaf
     rng = np.random.default_rng(seed)
+    outages = store_outage_masks(panel) if compare_store_outages else {}
+    if compare_store_outages:
+        missing_rate = 0.0
     rows = []
     diagnostics = []
+    matched = []
     for origin in origins:
         training = panel.sales[:, :origin]
         truth = panel.sales[:, origin:origin + horizon]
@@ -124,7 +141,11 @@ def run_backtest(
                 noise_scale * np.sqrt(covariance.variances[panel.total_index + 1:, None])
             )
             internal[rng.random(internal.shape) < missing_rate] = np.nan
-            cases["damaged"] = damaged
+            cases["noise only" if compare_store_outages else "damaged"] = damaged
+
+        if compare_store_outages:
+            constraint_weights, training_gap = estimate_constraint_weights(sheaf, base.calibration_errors)
+            history_mean = training[:, -28:].mean(axis=1, dtype=float)
 
         diagnostics.append({
             "origin": origin,
@@ -132,7 +153,18 @@ def run_backtest(
             "largest_base_gaps": _largest_gaps(panel, base.forecasts, origin),
             "covariance_mib": (covariance.diagonal.nbytes + covariance.factors.nbytes) / 2**20,
         })
-        for scenario, observations in cases.items():
+        if compare_store_outages:
+            diagnostics[-1].update({
+                "training_gap": training_gap,
+                "minimum_constraint_weight": float(constraint_weights.min()),
+                "maximum_constraint_weight": float(constraint_weights.max()),
+            })
+        scenarios = [(name, None) for name in cases]
+        scenarios.extend(("store outage", store) for store in outages)
+        for scenario, store in scenarios:
+            hidden = outages.get(store)
+            observations = cases[scenario] if hidden is None else np.where(hidden[:, None], np.nan, base.forecasts)
+
             def wls() -> np.ndarray:
                 return exact_reconcile(sheaf, observations, relative_precision)
 
@@ -160,6 +192,31 @@ def run_backtest(
                     "Bounded MinT": lambda: mint(nonnegative=True)[:, restore],
                     "Clipped MinT": clipped_mint,
                 }
+            elif compare_store_outages:
+                distinct, restore = _distinct_forecast_columns(observations)
+                methods = {
+                    "Exact WLS": lambda: exact_reconcile(sheaf, distinct, relative_precision)[:, restore],
+                    "Bounded MinT": lambda: mint_reconcile(sheaf, distinct, covariance, nonnegative=True)[:, restore],
+                }
+                if hidden is None:
+                    methods["Base"] = lambda: observations
+                else:
+                    methods["History fill"] = lambda: np.where(hidden[:, None], history_mean[:, None], observations)
+                    methods["Item subtraction"] = lambda: item_subtraction(panel, distinct, hidden)[:, restore]
+
+                def soft(penalty: float, variant: str) -> np.ndarray:
+                    return soft_reconcile(
+                        sheaf, distinct, penalty, relative_precision,
+                        normalize_rows=variant != "Raw",
+                        constraint_weights=constraint_weights if variant == "Reliability" else None,
+                        common_scaling=True,
+                    )[:, restore]
+
+                for strength in regularizations:
+                    for variant in SOFT_VARIANTS:
+                        methods[f"{variant} {strength:.12g}"] = (
+                            lambda penalty=strength, kind=variant: soft(penalty, kind)
+                        )
             else:
                 methods = {
                     "Base": lambda: observations,
@@ -179,6 +236,7 @@ def run_backtest(
                                 sheaf, observations, penalty, relative_precision, normalize_rows=False
                             )
                         )
+            case_rows = []
             for method, solve in methods.items():
                 forecast, elapsed, peak = _measure(solve, profile_memory)
                 scores = _score(panel, forecast, truth, rmsse_scale, weights)
@@ -187,7 +245,12 @@ def run_backtest(
                     scores["wls_objective"] = float(np.sum(relative_precision[:, None] * residual ** 2))
                 elif compare_mint_bounds:
                     scores["mint_objective"] = _mint_objective(forecast, observations, covariance)
-                rows.append({
+                if hidden is not None:
+                    scores.update(masked_bottom_scores(
+                        forecast, truth, rmsse_scale, hidden[:sheaf.n_bottom]
+                    ))
+                    scores["store"] = store
+                case_rows.append({
                     "origin": origin,
                     "through": origin + horizon,
                     "scenario": scenario,
@@ -196,12 +259,18 @@ def run_backtest(
                     "peak_traced_mib": peak,
                     **scores,
                 })
+            rows.extend(case_rows)
+            if compare_store_outages:
+                matched.extend(
+                    {"origin": origin, "scenario": scenario, "store": store, **match}
+                    for match in matched_gap_scores(case_rows, training_gap)
+                )
 
     matrices = (sheaf.summing, sheaf.constraints, sheaf.normalized_constraints, sheaf.coboundary)
     operator_bytes = sum(
         matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes for matrix in matrices
     )
-    return {
+    report = {
         "seed": seed,
         "bottom_series": sheaf.n_bottom,
         "series": sheaf.n_series,
@@ -217,6 +286,17 @@ def run_backtest(
         "diagnostics": diagnostics,
         "results": rows,
     }
+    if compare_store_outages:
+        report["store_outages"] = [
+            {
+                "store": store,
+                "masked_series": int(mask.sum()),
+                "masked_bottom_series": int(mask[:sheaf.n_bottom].sum()),
+            }
+            for store, mask in outages.items()
+        ]
+        report["matched_gaps"] = matched
+    return report
 
 
 def _distinct_forecast_columns(forecasts: np.ndarray) -> tuple[np.ndarray, list[int]]:

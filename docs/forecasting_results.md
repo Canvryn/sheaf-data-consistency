@@ -211,7 +211,7 @@ and revenue weights using its six items, so its scores apply to that
 selected panel. The full benchmark uses the published competition outcomes
 as holdouts and fits simple sales-only base models.
 
-For the sheaf-specific question, the strongest follow-up is to mask
-entire groups and test whether weighting their local constraints by
-independently estimated reliability helps at matched coherence. The
-present ablation assesses fan-out scaling on cell-wise corruption.
+The store-outage study evaluates entire groups on two M5 samples. It
+compares reliability weights at matched coherence with exact and
+simple recovery methods. The full-panel outage comparison remains
+the next validation. See [the store-outage case study](store_outage_case_study.md).

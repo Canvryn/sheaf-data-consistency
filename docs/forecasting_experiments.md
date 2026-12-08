@@ -189,3 +189,32 @@ python scripts/run_forecast_reconciliation.py --m5 data/m5/m5.zip --competition-
 
 Repeat each command with `--profile-memory` and a distinct output filename
 to measure peak traced allocations separately from runtime.
+
+## Store forecast outages
+
+`--compare-store-outages` hides each store in turn for the full holdout.
+It masks every forecast whose summing row uses only that store. Other
+stores, cross-store forecasts, and training sales stay available.
+This mode replaces independent cell masking and includes a separate
+noise-only control when `--noise-scale` is positive.
+
+The soft methods share the same diagonal observation precision. They
+use uniform row-normalized constraints, a scale-matched raw matrix,
+or row-normalized constraints weighted by past disagreement. Exact WLS
+uses the same observation precision as the soft fits. Bounded MinT
+provides a nonnegative, exact-coherence reference with the shrinkage
+covariance. The simple controls fill from the last 28 training days or
+subtract other stores from the surviving item totals and reaggregate.
+See [study design and results](store_outage_case_study.md).
+
+```powershell
+$env:OPENBLAS_NUM_THREADS='1'
+$env:OMP_NUM_THREADS='1'
+python scripts/run_forecast_reconciliation.py --compare-store-outages --horizon 7 --folds 1 --plot results/forecasting/synthetic-store-outages.png
+python scripts/run_forecast_reconciliation.py --m5 data/m5/m5.zip --competition-holdout --compare-store-outages --out results/forecasting/m5-store-outages-sample.json --plot results/forecasting/m5-store-outages-sample.png
+python scripts/run_forecast_reconciliation.py --m5 data/m5/m5.zip --compare-store-outages --items-per-category 12 --seed 104 --end-day 1885 --out results/forecasting/m5-store-outages-replication.json --plot results/forecasting/m5-store-outages-replication.png
+```
+
+The default store-outage sweep uses $\lambda=0.01, 0.1, 1, 10, 100$.
+The JSON includes direct method scores and the estimates at shared gap
+targets. `--end-day` ends the last fold on the given data day.

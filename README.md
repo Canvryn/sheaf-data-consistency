@@ -9,6 +9,18 @@ reconciliation methods.
 > determine whether observations fit together into a coherent global
 > description?
 
+## Retail forecast recovery
+
+What can we recover when a store's forecast feed goes offline? The M5 case
+study hides each store in turn across four 28-day windows. It compares a
+historical fallback, subtraction from item totals, and exact and soft
+reconciliation. On the larger 36-item sample, training-based constraint
+weights cut hidden-forecast RMSSE by 6.5–6.8% versus a uniform penalty at
+the same aggregation-gap target. Bounded MinT supplied coherent,
+nonnegative forecasts in all 40 outage cases.
+
+[Case study, figures, and reproduction commands](docs/store_outage_case_study.md)
+
 ## Run the forecasting benchmark
 
 Use Python 3.10 or later. Run these commands from the project root.
