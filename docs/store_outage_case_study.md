@@ -100,13 +100,60 @@ History fill had the lowest hidden-series error and left aggregation
 disagreements. Bounded MinT satisfied all sums and nonnegativity and led
 whole-panel WRMSSE in three of the four windows across the tested methods.
 
+## Full-panel scale pilot
+
+The CA_1 outage on days 1582–1609 ran on all 42,840 M5 series. It
+hid 3,060 forecasts per day, including 3,049 bottom series. All 19 methods
+completed, with full forecast and constraint coverage.
+
+| Reference method | Hidden RMSSE | Mean RMSSE | Normalized RMS gap | Negative cells | Solve seconds | Peak traced MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| History fill | **0.7127** | 0.7763 | 1.0423 | 0 | 0.01 | 9.22 |
+| Item subtraction | 1.3096 | 0.8318 | 0 | 27,456 | 0.03 | 11.44 |
+| Exact WLS | 0.9359 | 0.7851 | 0 | 130,128 | 2.40 | 78.91 |
+| Bounded MinT | 0.8406 | **0.7722** | 0 | 0 | 69.41 | 53.84 |
+
+Mean RMSSE uses the 42,530 series with positive scale denominators.
+The hidden score uses 3,039 eligible bottom series. Strict WRMSSE is
+undefined in this window because 31 positive-revenue series have
+zero scale. The eligible series cover 99.9995% of revenue weight.
+
+At the 25% target, the three soft variants were also fitted directly.
+The refinement bisected each first bracket on the log penalty scale
+using the forecast gap. It brought all three fits within 0.5% of the
+target gap of 0.26110. The direct fits had the same ranking as the
+interpolated scores.
+
+| Soft penalty | Fitted strength | Normalized RMS gap | Hidden RMSSE |
+| --- | ---: | ---: | ---: |
+| Uniform | 0.12863969 | 0.26174 | 0.9618 |
+| Scale-matched raw | 0.64938163 | 0.26230 | 1.0002 |
+| Reliability-weighted | 4.29351021 | 0.26125 | **0.9362** |
+
+The 10% target also had a shared bracket. The 50% target fell outside
+the shared gap range for this pilot.
+
+The 19 solves took 84.23 seconds on one BLAS thread, excluding loading,
+training, and scoring. A separate memory pass reproduced the scores
+and traced peak reconciliation allocations. It measured 88.47–92.50 MiB
+for the three soft methods at $\lambda=1$.
+
+The reduced soft fit finished the raw penalty
+with $\lambda=1$ in 0.81 seconds, compared with 74.19 seconds for the
+stacked fit. At $\lambda=10$ the stacked raw fit reached its iteration
+limit and the reduced fit completed in 0.96 seconds. Among the completed
+fits common to both runs, the largest change in hidden RMSSE was
+$2.3\times10^{-8}$. Reopening the completed checkpoint recovered all 19
+scores without solving again. See
+[the reduced objective](forecasting_theory.md#soft-reconciliation).
+
 ## Scope and next validation
 
-This study covers simulated one-store outages on two item samples.
-Outages in the same window share forecasts and sales, so the paired
-counts describe these runs. The next validation is to run the fixed
-protocol on the full M5 panel across prespecified windows, measure the
-cost of each fit, and add a multi-store outage that removes some of the
+The comparisons cover simulated one-store outages on two item samples
+and one full-panel pilot. Outages in the same window share forecasts
+and sales, so the paired counts describe these runs. The next validation
+extends the full-panel pilot to the remaining stores and the second
+window, then adds a multi-store outage that removes some of the
 information supplied by overlapping totals.
 
 ## Reproduce

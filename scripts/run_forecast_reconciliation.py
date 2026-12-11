@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 from pathlib import Path
 import sys
 
@@ -34,6 +35,8 @@ def main() -> None:
     comparison.add_argument("--compare-wls-bounds", action="store_true", help="Compare unconstrained, bounded, and clipped WLS")
     comparison.add_argument("--compare-mint-bounds", action="store_true", help="Compare unconstrained, bounded, and clipped MinT")
     comparison.add_argument("--compare-store-outages", action="store_true", help="Compare recovery after hiding each store in turn")
+    parser.add_argument("--outage-store", action="append", help="Run only this store's outage. Repeat to select several stores.")
+    parser.add_argument("--outage-checkpoint", type=Path, help="Save and reuse completed outage methods in this directory")
     parser.add_argument("--missing-rate", type=float, default=0.15)
     parser.add_argument("--noise-scale", type=float, default=0.5)
     parser.add_argument("--profile-memory", action="store_true", help="Measure traced allocations during each solve")
@@ -44,6 +47,10 @@ def main() -> None:
         parser.error("--competition-holdout requires M5 and a 28-day horizon.")
     if args.items_per_category < 0:
         parser.error("--items-per-category must be nonnegative.")
+    if (args.outage_store or args.outage_checkpoint) and not args.compare_store_outages:
+        parser.error("Store selection and outage checkpoints require --compare-store-outages.")
+    if args.outage_checkpoint:
+        logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     if args.m5:
         name = "M5"
@@ -67,6 +74,8 @@ def main() -> None:
         compare_wls_bounds=args.compare_wls_bounds,
         compare_mint_bounds=args.compare_mint_bounds,
         compare_store_outages=args.compare_store_outages,
+        outage_stores=tuple(args.outage_store) if args.outage_store else None,
+        outage_checkpoint=args.outage_checkpoint,
     )
     report["source"] = name
     if args.m5:
@@ -82,6 +91,8 @@ def main() -> None:
         args.out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     if args.plot:
         _plot(report, args.plot)
+    if report.get("outage_failures"):
+        raise SystemExit(1)
 
 
 def _print_report(report: dict) -> None:
@@ -115,6 +126,10 @@ def _print_report(report: dict) -> None:
 
 def _print_store_outage_report(report: dict) -> None:
     print(f"{report['source']} | {report['series']:,} series | {len(report['store_outages'])} stores")
+    if "outage_cases" in report:
+        cases = report["outage_cases"]
+        complete = sum(case["methods_completed"] == case["methods_expected"] for case in cases)
+        print(f"{complete}/{len(cases)} cases complete | {len(report['outage_failures'])} failed fits")
     print("Mean RMSSE on hidden bottom forecasts at matched gaps (lower is better)")
     print(f"{'Origin':>7}  {'Training gap %':>14}  {'Cases':>5}  {'Uniform':>8}  {'Raw':>8}  {'Reliability':>11}")
     for diagnostic in report["diagnostics"]:

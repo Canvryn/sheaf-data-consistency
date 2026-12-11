@@ -218,3 +218,42 @@ python scripts/run_forecast_reconciliation.py --m5 data/m5/m5.zip --compare-stor
 The default store-outage sweep uses $\lambda=0.01, 0.1, 1, 10, 100$.
 The JSON includes direct method scores and the estimates at shared gap
 targets. `--end-day` ends the last fold on the given data day.
+
+### Full-panel pilot and resumable validation
+
+Use `--outage-store CA_1` to run the selected outage by itself. Repeat
+the option to select multiple stores. Omitting it runs every store and
+the clean and noise-only controls. A selected store uses the same base
+forecasts, mask, and weights as the corresponding all-store case.
+
+`--outage-checkpoint` saves each scored method as it finishes. A rerun
+reuses matching results and retries unfinished or failed fits. The
+runner keys each run to its panel, evaluation weights, windows, solver
+settings, and implementation. The same directory can hold separate
+runs. An incomplete run reports the completed and expected method counts
+and returns a failure status after writing any requested report.
+
+```powershell
+$env:OPENBLAS_NUM_THREADS='1'
+$env:OMP_NUM_THREADS='1'
+$outageArgs = @('--m5', 'data/m5/m5.zip', '--items-per-category', '0', '--compare-store-outages', '--folds', '1', '--outage-checkpoint', 'results/forecasting/full-store-outages')
+python scripts/run_forecast_reconciliation.py @outageArgs --end-day 1609 --outage-store CA_1 --out results/forecasting/full-store-outage-pilot.json
+python scripts/run_forecast_reconciliation.py @outageArgs --end-day 1609 --outage-store CA_1 --lambda 1 --profile-memory --out results/forecasting/full-store-outage-pilot-traced.json
+```
+
+The two full validation windows are days 1582–1609 and 1772–1799.
+For each window, use `--end-day 1609` or `--end-day 1799` and omit
+`--outage-store`. The day-1609 run reuses the corresponding pilot
+methods. Timings from cached rows describe their original runs.
+The optional memory pass profiles the exact and simple methods and the
+soft variants at $\lambda=1$. It uses a separate set of checkpoints and
+measures peak traced allocations during reconciliation.
+
+To reproduce the direct 25% gap check from the pilot, use the same
+arguments with the three refined strengths. Read the uniform score
+at 0.12863969, the raw score at 0.64938163, and the reliability score
+at 4.29351021.
+
+```powershell
+python scripts/run_forecast_reconciliation.py @outageArgs --end-day 1609 --outage-store CA_1 --lambda 0.12863969 --lambda 0.64938163 --lambda 4.29351021 --out results/forecasting/full-store-outage-pilot-direct.json
+```

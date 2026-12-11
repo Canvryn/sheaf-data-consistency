@@ -3,12 +3,15 @@
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+import logging
+from pathlib import Path
 from time import perf_counter
 import tracemalloc
 
 import numpy as np
 
 from sheaf_consistency.forecasting.data import SalesPanel
+from sheaf_consistency.forecasting.outage_checkpoints import OutageCheckpoint
 from sheaf_consistency.forecasting.outages import (
     SOFT_VARIANTS,
     estimate_constraint_weights,
@@ -34,6 +37,7 @@ class BaseForecasts:
 
 
 BASE_METHODS = ("weekly naive", "7-day mean", "28-day mean", "4-week weekday mean")
+logger = logging.getLogger(__name__)
 
 
 def fit_base_forecasts(training: np.ndarray, horizon: int) -> BaseForecasts:
@@ -95,11 +99,15 @@ def run_backtest(
     compare_wls_bounds: bool = False,
     compare_mint_bounds: bool = False,
     compare_store_outages: bool = False,
+    outage_stores: tuple[str, ...] | None = None,
+    outage_checkpoint: Path | None = None,
 ) -> dict:
     if compare_mint_bounds and (compare_wls_bounds or compare_raw_penalty):
         raise ValueError("The MinT bounds comparison requires its own run.")
     if compare_store_outages and (compare_mint_bounds or compare_wls_bounds or compare_raw_penalty):
         raise ValueError("The store outage comparison requires its own run.")
+    if not compare_store_outages and (outage_stores is not None or outage_checkpoint is not None):
+        raise ValueError("Store selection and outage checkpoints require the store outage comparison.")
     if not 0 <= missing_rate <= 1 or not np.isfinite(noise_scale) or noise_scale < 0:
         raise ValueError("Missing rate must be in [0, 1] and noise scale must be finite and nonnegative.")
     if horizon < 1 or not origins or min(origins) < 28 + 4 * horizon or max(origins) + horizon > panel.sales.shape[1]:
@@ -113,11 +121,31 @@ def run_backtest(
     sheaf = panel.sheaf
     rng = np.random.default_rng(seed)
     outages = store_outage_masks(panel) if compare_store_outages else {}
+    if outage_stores is not None:
+        unknown = sorted(set(outage_stores) - set(outages))
+        if unknown or not outage_stores:
+            raise ValueError(f"Select one or more available outage stores. Available stores include {', '.join(outages)}.")
+        outages = {store: mask for store, mask in outages.items() if store in outage_stores}
     if compare_store_outages:
         missing_rate = 0.0
+    checkpoint = None
+    if outage_checkpoint is not None:
+        settings = {
+            "origins": origins,
+            "horizon": horizon,
+            "regularizations": regularizations,
+            "seed": seed,
+            "shrinkage": shrinkage,
+            "noise_scale": noise_scale,
+            "profile_memory": profile_memory,
+        }
+        checkpoint = OutageCheckpoint(outage_checkpoint, panel, settings, revenue_weights)
+        logger.info("Outage checkpoint run %s", checkpoint.run_id)
     rows = []
     diagnostics = []
     matched = []
+    outage_failures = []
+    outage_cases = []
     for origin in origins:
         training = panel.sales[:, :origin]
         truth = panel.sales[:, origin:origin + horizon]
@@ -159,7 +187,7 @@ def run_backtest(
                 "minimum_constraint_weight": float(constraint_weights.min()),
                 "maximum_constraint_weight": float(constraint_weights.max()),
             })
-        scenarios = [(name, None) for name in cases]
+        scenarios = [(name, None) for name in cases] if outage_stores is None else []
         scenarios.extend(("store outage", store) for store in outages)
         for scenario, store in scenarios:
             hidden = outages.get(store)
@@ -238,7 +266,22 @@ def run_backtest(
                         )
             case_rows = []
             for method, solve in methods.items():
-                forecast, elapsed, peak = _measure(solve, profile_memory)
+                if checkpoint is not None:
+                    cached = checkpoint.load(origin, scenario, store, method)
+                    if cached is not None:
+                        case_rows.append(cached)
+                        continue
+                    logger.info("d_%d %s | %s started", origin, store or scenario, method)
+                try:
+                    forecast, elapsed, peak = _measure(solve, profile_memory)
+                except RuntimeError as error:
+                    if checkpoint is None:
+                        raise
+                    failure = {"origin": origin, "scenario": scenario, "store": store, "method": method, "error": str(error)}
+                    checkpoint.save_failure(failure)
+                    outage_failures.append(failure)
+                    logger.error("d_%d %s | %s failed. %s", origin, store or scenario, method, error)
+                    continue
                 scores = _score(panel, forecast, truth, rmsse_scale, weights)
                 if compare_wls_bounds:
                     residual = np.where(np.isfinite(observations), forecast - observations, 0.0)
@@ -250,7 +293,7 @@ def run_backtest(
                         forecast, truth, rmsse_scale, hidden[:sheaf.n_bottom]
                     ))
                     scores["store"] = store
-                case_rows.append({
+                row = {
                     "origin": origin,
                     "through": origin + horizon,
                     "scenario": scenario,
@@ -258,9 +301,22 @@ def run_backtest(
                     "seconds": elapsed,
                     "peak_traced_mib": peak,
                     **scores,
-                })
+                }
+                if checkpoint is not None:
+                    checkpoint.save(row)
+                    logger.info("d_%d %s | %s completed in %.2f s", origin, store or scenario, method, elapsed)
+                case_rows.append(row)
             rows.extend(case_rows)
-            if compare_store_outages:
+            if checkpoint is not None:
+                outage_cases.append({
+                    "origin": origin,
+                    "through": origin + horizon,
+                    "scenario": scenario,
+                    "store": store,
+                    "methods_completed": len(case_rows),
+                    "methods_expected": len(methods),
+                })
+            if compare_store_outages and len(case_rows) == len(methods):
                 matched.extend(
                     {"origin": origin, "scenario": scenario, "store": store, **match}
                     for match in matched_gap_scores(case_rows, training_gap)
@@ -296,6 +352,10 @@ def run_backtest(
             for store, mask in outages.items()
         ]
         report["matched_gaps"] = matched
+    if checkpoint is not None:
+        report["outage_checkpoint_run"] = checkpoint.run_id
+        report["outage_cases"] = outage_cases
+        report["outage_failures"] = outage_failures
     return report
 
 

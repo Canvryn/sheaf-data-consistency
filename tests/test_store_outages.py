@@ -85,6 +85,22 @@ def test_weighted_soft_fit_uses_the_same_tie_break_in_underdetermined_case(norma
     assert_allclose(fitted, expected, rtol=1e-9, atol=1e-9)
 
 
+@pytest.mark.parametrize("normalize", [False, True])
+def test_soft_elimination_matches_stacked_fit_for_identified_bottoms(normalize):
+    sheaf = aggregation_sheaf(3, [(0, 1), (1, 2), (0, 1, 2)])
+    forecasts = np.array([
+        [np.nan, 1.0], [3.0, 2.0], [7.0, np.nan],
+        [5.0, np.nan], [8.0, 9.0], [13.0, 15.0],
+    ])
+    precision = np.array([2.0, 3.0, 2.0, 1.0, 0.1, 0.3])
+    options = dict(normalize_rows=normalize, constraint_weights=np.array([0.25, 1.0, 1.75]))
+
+    stacked = soft_reconcile(sheaf, forecasts, 0.1, precision, **options)
+    reduced = soft_reconcile(sheaf, forecasts, 0.1, precision, common_scaling=True, **options)
+
+    assert_allclose(reduced, stacked, rtol=1e-9, atol=1e-9)
+
+
 def test_matched_gaps_use_only_bracketed_targets():
     rows = [
         {"method": f"{variant} {strength}", "normalized_rms_gap": gap, "masked_bottom_rmsse": score}
@@ -117,3 +133,70 @@ def test_store_outage_backtest_uses_only_training_to_prepare_runs():
         if left["method"] == "Bounded MinT":
             assert left["negative_forecasts"] == 0
             assert_allclose(left["max_abs_gap"], 0, atol=1e-9)
+
+
+def test_outage_checkpoint_resumes_failed_fit_and_reuses_selected_store(tmp_path, monkeypatch):
+    from sheaf_consistency.forecasting import experiment
+
+    panel = synthetic_sales(items=3, stores=2, days=70)
+    settings = dict(
+        compare_store_outages=True,
+        regularizations=(1.0,),
+        noise_scale=0,
+        outage_checkpoint=tmp_path,
+    )
+    measure = experiment._measure
+    attempts = 0
+
+    def fail_second_fit(solve, profile_memory):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            raise RuntimeError("Fixture did not converge")
+        return measure(solve, profile_memory)
+
+    monkeypatch.setattr(experiment, "_measure", fail_second_fit)
+    partial = run_backtest(panel, [63], 7, outage_stores=("store_0",), **settings)
+    assert attempts == 7
+    assert len(partial["outage_failures"]) == 1
+    assert partial["outage_failures"][0]["method"] == "Bounded MinT"
+    assert partial["outage_cases"][0]["methods_completed"] == 6
+    assert not partial["matched_gaps"]
+    assert len(list(tmp_path.glob("*/*.failed.json"))) == 1
+
+    attempts = 0
+
+    def record_fit(solve, profile_memory):
+        nonlocal attempts
+        attempts += 1
+        return measure(solve, profile_memory)
+
+    monkeypatch.setattr(experiment, "_measure", record_fit)
+    resumed = run_backtest(panel, [63], 7, **settings)
+    assert attempts == 14
+    assert not resumed["outage_failures"]
+    assert resumed["outage_checkpoint_run"] == partial["outage_checkpoint_run"]
+    assert [case["methods_completed"] for case in resumed["outage_cases"]] == [6, 7, 7]
+    assert {r.get("store") for r in resumed["results"]} == {None, "store_0", "store_1"}
+    for row in partial["results"]:
+        assert row in resumed["results"]
+
+
+def test_outage_checkpoint_uses_a_new_run_for_changed_sales(tmp_path):
+    panel = synthetic_sales(items=3, stores=2, days=70)
+    settings = dict(
+        compare_store_outages=True,
+        regularizations=(1.0,),
+        noise_scale=0,
+        outage_stores=("store_0",),
+        outage_checkpoint=tmp_path,
+    )
+    first = run_backtest(panel, [63], 7, **settings)
+    again = run_backtest(panel, [63], 7, **settings)
+    assert first["results"] == again["results"]
+
+    modified = panel.sales.copy()
+    modified[:, 63:] += 1
+    changed = run_backtest(replace(panel, sales=modified), [63], 7, **settings)
+    assert first["outage_checkpoint_run"] != changed["outage_checkpoint_run"]
+    assert first["results"][0]["mae"] != changed["results"][0]["mae"]

@@ -110,6 +110,23 @@ At $\lambda=1$, the soft result is $(11,15,29)$. The raw constraint gap is
 $-6$ before reconciliation, $-3$ after the soft fit, and $0$ after the
 exact fit.
 
+In the outage comparison, each aggregate variable $x_i$ appears in one
+sum constraint. For fixed bottom forecasts $b$, its terms are
+$w_i(x_i-y_i)^2+t_i(x_i-(Sb)_i)^2$, where $t_i$ includes the penalty
+strength and row scaling. Its minimizing value and the resulting bottom
+fit term are
+
+$$
+x_i=\frac{w_i y_i+t_i(Sb)_i}{w_i+t_i},\qquad
+\frac{w_i t_i}{w_i+t_i}\big((Sb)_i-y_i\big)^2.
+$$
+
+The runner uses this smaller weighted fit when every missing bottom is
+the sole unknown in at least one observed sum. Those observed sums and
+the observed bottom rows give the reduced problem a unique minimizer.
+When this check fails, the stacked solve uses the same scaled
+minimum-norm convention for all soft penalty variants.
+
 ## Solving and missing forecasts
 
 The sparse least-squares solves use column-scaled LSMR. For MinT, the

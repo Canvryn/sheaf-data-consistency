@@ -78,8 +78,9 @@ def soft_reconcile(
 ) -> np.ndarray:
     """Fit to the observations and penalize disagreement on the sum constraints.
 
-    Use common_scaling to minimize norm in the same coordinates across penalty
-    variants when missing forecasts leave several solutions with the same cost.
+    With common_scaling, use the same minimum-norm convention for tied fits.
+    When surviving observations determine the bottoms, eliminate the aggregate
+    variables and solve the smaller, uniquely determined problem.
     """
     if not np.isfinite(regularization) or regularization < 0:
         raise ValueError("Regularization must be finite and nonnegative.")
@@ -100,6 +101,11 @@ def soft_reconcile(
     penalty = np.sqrt(regularization) * constraints
     if constraint_weights is not None:
         penalty = penalty.multiply(np.sqrt(constraint_weights)[:, None]).tocsr()
+    if common_scaling and _bottoms_identified(sheaf, weights):
+        strength = penalty[:, sheaf.n_bottom:].diagonal() ** 2
+        if np.isfinite(strength).all() and np.all(strength > 0):
+            result = _soft_fit_via_bottoms(sheaf, values, weights, strength)
+            return result[:, 0] if was_vector else result
     reference_norms = _column_norms(sheaf.normalized_constraints) if common_scaling else None
     zeros = np.zeros(penalty.shape[0])
     result = np.empty_like(values)
@@ -109,6 +115,33 @@ def soft_reconcile(
         norms = np.hypot(scale, reference_norms) if reference_norms is not None else None
         result[:, day] = _least_squares(design, np.concatenate((scale * values[:, day], zeros)), norms)
     return result[:, 0] if was_vector else result
+
+
+def _bottoms_identified(sheaf: AggregationSheaf, weights: np.ndarray) -> bool:
+    """Check if each missing bottom is the sole unknown in an observed sum."""
+    missing = weights[:sheaf.n_bottom] == 0
+    if not missing.any():
+        return True
+    aggregates = sheaf.summing[sheaf.n_bottom:]
+    single_gap = (weights[sheaf.n_bottom:] > 0) & (aggregates @ missing == 1)
+    return bool(np.all(~missing | (aggregates.T @ single_gap > 0)))
+
+
+def _soft_fit_via_bottoms(
+    sheaf: AggregationSheaf, values: np.ndarray, weights: np.ndarray, strength: np.ndarray
+) -> np.ndarray:
+    n_bottom = sheaf.n_bottom
+    precision = np.max(weights, axis=1) ** 2
+    aggregate_precision = precision[n_bottom:]
+    # Minimize over each aggregate z in w(z - y)^2 + t(z - sum(b))^2.
+    # The remaining penalty on sum(b) - y has precision wt/(w + t).
+    aggregate_precision *= strength / (aggregate_precision + strength)
+    observations = np.where(weights > 0, values, np.nan)
+    result = exact_reconcile(sheaf, observations, precision)
+    observed_precision = weights[n_bottom:] ** 2
+    data_share = observed_precision / (observed_precision + strength[:, None])
+    result[n_bottom:] += data_share * (values[n_bottom:] - result[n_bottom:])
+    return result
 
 
 def mint_reconcile(
