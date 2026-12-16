@@ -100,7 +100,61 @@ History fill had the lowest hidden-series error and left aggregation
 disagreements. Bounded MinT satisfied all sums and nonnegativity and led
 whole-panel WRMSSE in three of the four windows across the tested methods.
 
-## Full-panel scale pilot
+## Full-panel validation
+
+The full M5 benchmark covers all 42,840 series and two 28-day holdouts,
+days 1582–1609 and 1772–1799. Each window includes an outage for each of
+the ten stores. Every outage hides 3,060 series per day, including 3,049
+item/store forecasts. All 380 fits completed with full forecast and
+constraint coverage.
+
+The soft scores below are interpolated at the same normalized gap for
+each store and then averaged across paired stores. The primary target
+is 25% of the training calibration gap.
+
+| Holdout days | Target | Normalized gap | Paired stores | Uniform RMSSE | Raw RMSSE | Reliability RMSSE | Reliability beats uniform |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1582–1609 | 10% | 0.10444 | 10/10 | 0.9373 | 0.9563 | **0.9253** | 10/10 |
+| 1582–1609 | 25% | 0.26110 | 10/10 | 0.9625 | 1.0270 | **0.9270** | 10/10 |
+| 1582–1609 | 50% | 0.52220 | 6/10 | 0.9595 | 1.0974 | **0.8819** | 6/6 |
+| 1772–1799 | 10% | 0.10908 | 10/10 | 0.9254 | 0.9441 | **0.9143** | 10/10 |
+| 1772–1799 | 25% | 0.27270 | 10/10 | 0.9502 | 1.0135 | **0.9149** | 10/10 |
+| 1772–1799 | 50% | 0.54541 | 5/10 | 0.9496 | 1.0838 | **0.8729** | 5/5 |
+
+At the primary gap, reliability weighting lowered mean hidden RMSSE by
+3.7% relative to uniform weights in each window. It also had lower
+hidden RMSSE than both soft controls in each of the 20 paired outages.
+The 50% rows cover the stores where all three sweeps bracketed the target.
+In the second window, the 25% WRMSSE estimates were 1.2189 for uniform,
+1.2222 for raw, and 1.2098 for reliability weighting.
+
+Each reference-method row averages ten outages. Negative cells are summed
+across all series and forecast days in those outages.
+
+| Holdout days | Reference method | Hidden RMSSE | Mean RMSSE | WRMSSE | Normalized RMS gap | Negative cells |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1582–1609 | History fill | **0.7066** | 0.7760 | — | 1.0173 | 0 |
+| 1582–1609 | Item subtraction | 1.4935 | 0.8507 | — | 0 | 345,688 |
+| 1582–1609 | Exact WLS | 0.9250 | 0.7843 | — | 0 | 1,280,612 |
+| 1582–1609 | Bounded MinT | 0.8289 | **0.7715** | — | 0 | 0 |
+| 1772–1799 | History fill | **0.6892** | 0.7796 | 1.2189 | 1.0122 | 0 |
+| 1772–1799 | Item subtraction | 1.4702 | 0.8522 | 1.2765 | 0 | 338,844 |
+| 1772–1799 | Exact WLS | 0.9147 | 0.7882 | 1.2214 | 0 | 1,344,972 |
+| 1772–1799 | Bounded MinT | 0.8242 | **0.7759** | **1.2175** | 0 | 0 |
+
+History fill had the lowest hidden-series error in both windows. Bounded
+MinT had the lowest whole-panel mean RMSSE and satisfied every sum and
+nonnegativity constraint. Mean RMSSE covers 42,530 eligible series in the
+first window and 42,813 in the second. In the first window, 31 series with
+positive revenue weight have zero scaling denominators, so strict WRMSSE
+is undefined. The eligible series cover 99.9995% of the revenue weight.
+
+Median summed solve time per outage was 115.37 seconds in the first window
+and 145.42 seconds in the second. The standalone CA_1 pilot is included.
+The other 19 cases ran in four concurrent batches with one BLAS thread
+per process. The reported solve times exclude loading, training, and scoring.
+
+### Full-panel scale pilot
 
 The CA_1 outage on days 1582–1609 ran on all 42,840 M5 series. It
 hid 3,060 forecasts per day, including 3,049 bottom series. All 19 methods
@@ -150,14 +204,12 @@ scores without solving again. See
 ## Scope and next validation
 
 The comparisons cover simulated one-store outages on two item samples
-and one full-panel pilot. Outages in the same window share forecasts
-and sales, so the paired counts describe these runs. The next validation
-extends the full-panel pilot to the remaining stores and the second
-window, then adds a multi-store outage that removes some of the
-information supplied by overlapping totals.
+and the full M5 panel. Outages in the same window share forecasts and
+sales, so the paired counts describe these runs. A multi-store outage is
+the next test of which missing values the surviving totals can identify.
 
 ## Reproduce
 
 The benchmark CLI runs on synthetic sales without a download. The M5
-commands reproduce the seeded sample and the larger panel on different
-dates. See [setup and commands](forecasting_experiments.md#store-forecast-outages).
+commands reproduce both samples and the two full-panel windows.
+See [setup and commands](forecasting_experiments.md#store-forecast-outages).

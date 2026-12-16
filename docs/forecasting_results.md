@@ -208,10 +208,10 @@ MinT equivalence, holdout leakage, and revenue weights. See
 The rankings describe this choice of base models, covariance estimator,
 penalty grid, and evaluation windows. The sample recomputes the hierarchy
 and revenue weights using its six items, so its scores apply to that
-selected panel. The full benchmark uses the published competition outcomes
-as holdouts and fits simple sales-only base models.
+selected panel. The clean full-panel comparison uses the published
+competition outcomes as holdouts and fits simple sales-only base models.
 
-The store-outage study evaluates entire groups on two M5 samples. It
-compares reliability weights at matched coherence with exact and
-simple recovery methods. The full-panel outage comparison remains
-the next validation. See [the store-outage case study](store_outage_case_study.md).
+The store-outage study evaluates entire groups on two M5 samples and
+on the full panel. It compares reliability weights at matched coherence
+with exact and simple recovery methods across 20 full-panel outages.
+See [the store-outage case study](store_outage_case_study.md#full-panel-validation).

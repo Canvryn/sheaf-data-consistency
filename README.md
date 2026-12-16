@@ -12,12 +12,12 @@ reconciliation methods.
 ## Retail forecast recovery
 
 What can we recover when a store's forecast feed goes offline? The M5 case
-study hides each store in turn across four 28-day windows. It compares a
-historical fallback, subtraction from item totals, and exact and soft
-reconciliation. On the larger 36-item sample, training-based constraint
-weights cut hidden-forecast RMSSE by 6.5–6.8% versus a uniform penalty at
-the same aggregation-gap target. Bounded MinT supplied coherent,
-nonnegative forecasts in all 40 outage cases.
+study tests 40 outages on item samples and 20 on the full panel of 42,840
+series. It compares historical fill, subtraction from item totals, and
+exact and soft reconciliation. On the full panel, training-based constraint
+weights lowered hidden-forecast RMSSE by 3.7% in each window at the same
+aggregation-gap target as uniform weights. Bounded MinT produced coherent,
+nonnegative forecasts in every full-panel outage.
 
 [Case study, figures, and reproduction commands](docs/store_outage_case_study.md)
 

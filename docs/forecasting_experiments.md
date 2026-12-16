@@ -241,10 +241,23 @@ python scripts/run_forecast_reconciliation.py @outageArgs --end-day 1609 --outag
 python scripts/run_forecast_reconciliation.py @outageArgs --end-day 1609 --outage-store CA_1 --lambda 1 --profile-memory --out results/forecasting/full-store-outage-pilot-traced.json
 ```
 
-The two full validation windows are days 1582–1609 and 1772–1799.
-For each window, use `--end-day 1609` or `--end-day 1799` and omit
-`--outage-store`. The day-1609 run reuses the corresponding pilot
-methods. Timings from cached rows describe their original runs.
+The full validation uses all ten stores in each of the windows
+1582–1609 and 1772–1799. Select the ten stores explicitly to reproduce the
+20 single-store cases. Use the same checkpoint directory to resume
+individual fits, including the day-1609 pilot. Timings from cached rows
+describe their original runs.
+
+```powershell
+$stores = 'CA_1','CA_2','CA_3','CA_4','TX_1','TX_2','TX_3','WI_1','WI_2','WI_3'
+$storeArgs = foreach ($storeId in $stores) {
+    '--outage-store'
+    $storeId
+}
+foreach ($endDay in 1609,1799) {
+    python scripts/run_forecast_reconciliation.py @outageArgs @storeArgs --end-day $endDay --out "results/forecasting/full-store-outages-d$endDay.json"
+}
+```
+
 The optional memory pass profiles the exact and simple methods and the
 soft variants at $\lambda=1$. It uses a separate set of checkpoints and
 measures peak traced allocations during reconciliation.
