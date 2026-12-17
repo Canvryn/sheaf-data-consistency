@@ -14,6 +14,7 @@ import numpy as np
 from sheaf_consistency.forecasting.data import load_m5, m5_revenue_weights, synthetic_sales
 from sheaf_consistency.forecasting.experiment import backtest_origins, run_backtest
 from sheaf_consistency.forecasting.outages import GAP_FRACTIONS, OUTAGE_REGULARIZATIONS, SOFT_VARIANTS
+from sheaf_consistency.forecasting.two_store_outages import run_two_store_outages
 
 
 def main() -> None:
@@ -35,6 +36,10 @@ def main() -> None:
     comparison.add_argument("--compare-wls-bounds", action="store_true", help="Compare unconstrained, bounded, and clipped WLS")
     comparison.add_argument("--compare-mint-bounds", action="store_true", help="Compare unconstrained, bounded, and clipped MinT")
     comparison.add_argument("--compare-store-outages", action="store_true", help="Compare recovery after hiding each store in turn")
+    comparison.add_argument(
+        "--outage-pair", nargs=2, action="append", metavar=("STORE", "STORE"),
+        help="Compare recovery after hiding two stores together. Repeat for more pairs.",
+    )
     parser.add_argument("--outage-store", action="append", help="Run only this store's outage. Repeat to select several stores.")
     parser.add_argument("--outage-checkpoint", type=Path, help="Save and reuse completed outage methods in this directory")
     parser.add_argument("--missing-rate", type=float, default=0.15)
@@ -49,7 +54,7 @@ def main() -> None:
         parser.error("--items-per-category must be nonnegative.")
     if (args.outage_store or args.outage_checkpoint) and not args.compare_store_outages:
         parser.error("Store selection and outage checkpoints require --compare-store-outages.")
-    if args.outage_checkpoint:
+    if args.outage_checkpoint or args.outage_pair:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     if args.m5:
@@ -66,22 +71,30 @@ def main() -> None:
     except ValueError as error:
         parser.error(str(error))
     weights = m5_revenue_weights(args.m5, panel, origins) if args.m5 and not args.skip_wrmsse else None
-    default_strengths = OUTAGE_REGULARIZATIONS if args.compare_store_outages else (0.1, 1, 10)
-    report = run_backtest(
-        panel, origins, args.horizon, tuple(args.strengths or default_strengths),
-        args.shrinkage, args.missing_rate, args.noise_scale, args.seed, weights,
-        args.profile_memory, compare_raw_penalty=args.compare_raw_penalty,
-        compare_wls_bounds=args.compare_wls_bounds,
-        compare_mint_bounds=args.compare_mint_bounds,
-        compare_store_outages=args.compare_store_outages,
-        outage_stores=tuple(args.outage_store) if args.outage_store else None,
-        outage_checkpoint=args.outage_checkpoint,
-    )
+    if args.outage_pair:
+        report = run_two_store_outages(
+            panel, origins, args.horizon, args.outage_pair, shrinkage=args.shrinkage,
+            revenue_weights=weights, profile_memory=args.profile_memory,
+        )
+    else:
+        default_strengths = OUTAGE_REGULARIZATIONS if args.compare_store_outages else (0.1, 1, 10)
+        report = run_backtest(
+            panel, origins, args.horizon, tuple(args.strengths or default_strengths),
+            args.shrinkage, args.missing_rate, args.noise_scale, args.seed, weights,
+            args.profile_memory, compare_raw_penalty=args.compare_raw_penalty,
+            compare_wls_bounds=args.compare_wls_bounds,
+            compare_mint_bounds=args.compare_mint_bounds,
+            compare_store_outages=args.compare_store_outages,
+            outage_stores=tuple(args.outage_store) if args.outage_store else None,
+            outage_checkpoint=args.outage_checkpoint,
+        )
     report["source"] = name
     if args.m5:
         report["items"] = sorted(panel.metadata.item_id.unique().tolist())
         report["competition_holdout"] = args.competition_holdout
-    if args.compare_store_outages:
+    if args.outage_pair:
+        _print_two_store_outage_report(report)
+    elif args.compare_store_outages:
         _print_store_outage_report(report)
     else:
         _print_report(report)
@@ -147,6 +160,27 @@ def _print_store_outage_report(report: dict) -> None:
                 for kind in SOFT_VARIANTS
             ]
             print(f"{origin:7}  {100 * fraction:14.0f}  {len(matches):5}  {'   '.join(scores)}")
+
+
+def _print_two_store_outage_report(report: dict) -> None:
+    print(f"{report['source']} | {report['series']:,} series")
+    for pair in report["outage_pairs"]:
+        print(
+            f"{' + '.join(pair['stores'])} | {pair['masked_bottom_series']:,} hidden series | "
+            f"{pair['identified_bottom_series']:,} individually identified | "
+            f"{pair['indistinguishable_item_splits']:,} subtotal-only pairs | "
+            f"{pair['unclassified_bottom_series']:,} unclassified"
+        )
+    print(f"{'Origin':>7}  {'Pair':<19} {'Method':<20} {'Hidden RMSSE':>12} {'Subtotal RMSSE':>14} {'Seconds':>8}")
+    for row in report["results"]:
+        hidden, subtotal = [
+            f"{row[key]:.4f}" if row[key] is not None else "--"
+            for key in ("masked_bottom_rmsse", "subtotal_rmsse")
+        ]
+        print(
+            f"{row['origin']:7}  {row['scenario']:<19} {row['method']:<20} "
+            f"{hidden:>12} {subtotal:>14} {row['seconds']:8.2f}"
+        )
 
 
 def _plot(report: dict, destination: Path) -> None:

@@ -270,3 +270,32 @@ at 4.29351021.
 ```powershell
 python scripts/run_forecast_reconciliation.py @outageArgs --end-day 1609 --outage-store CA_1 --lambda 0.12863969 --lambda 0.64938163 --lambda 4.29351021 --out results/forecasting/full-store-outage-pilot-direct.json
 ```
+
+## Two-store outages
+
+`--outage-pair` hides two stores at the same time. Repeat it to evaluate
+several pairs in one run. An aggregate stays visible when it includes
+at least one unaffected store. The report checks which visible
+state/item totals cover one missing forecast and which missing columns
+are identical in every visible sum.
+
+Subtotal allocation subtracts the surviving store forecasts from
+each retained state/item total. It splits the residual by the missing
+stores' sales over the last 28 training days, using equal shares when
+their combined volume is zero. The report counts negative residuals.
+Bounded MinT uses the same surviving forecasts and enforces
+nonnegative bottom forecasts and exact sums.
+
+Each method is scored on the hidden item/store forecasts and on the
+sum across the two missing stores for each item. The subtotal RMSSE
+uses a scale computed from the corresponding training subtotal.
+
+```powershell
+$env:OPENBLAS_NUM_THREADS='1'
+$env:OMP_NUM_THREADS='1'
+python scripts/run_forecast_reconciliation.py --synthetic-items 3 --synthetic-stores 7 --horizon 7 --folds 1 --outage-pair store_0 store_1 --outage-pair store_0 store_3 --out results/forecasting/two-store-outages-synthetic.json
+foreach ($endDay in 1609,1799) {
+    python scripts/run_forecast_reconciliation.py --m5 data/m5/m5.zip --items-per-category 0 --folds 1 --end-day $endDay --outage-pair CA_1 TX_1 --out "results/forecasting/two-store-outages-d${endDay}-cross-state.json"
+    python scripts/run_forecast_reconciliation.py --m5 data/m5/m5.zip --items-per-category 0 --folds 1 --end-day $endDay --outage-pair CA_1 CA_2 --out "results/forecasting/two-store-outages-d${endDay}-same-state.json"
+}
+```

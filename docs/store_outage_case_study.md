@@ -201,15 +201,64 @@ $2.3\times10^{-8}$. Reopening the completed checkpoint recovered all 19
 scores without solving again. See
 [the reduced objective](forecasting_theory.md#soft-reconciliation).
 
-## Scope and next validation
+## Two-store outages
+
+We hide `CA_1` with `TX_1` and `CA_1` with `CA_2` in the same two
+full-panel windows. Each outage hides 6,120 series per day, including
+6,098 item/store forecasts for 3,049 items. Every retained aggregate
+includes at least one unaffected store.
+
+| Stores | Retained state/item totals with missing stores | Individually identified forecasts | Item subtotals with an ambiguous split |
+| --- | ---: | ---: | ---: |
+| CA_1 + TX_1 | 6,098 | 6,098 | 0 |
+| CA_1 + CA_2 | 3,049 | 0 | 3,049 |
+
+For the cross-state pair, each affected state/item total contains one
+missing store. Subtracting the other stores determines its forecast
+under the sum equations. For the same-state pair, the two columns for
+each item are identical across all surviving sum rows. Transferring a
+unit between the affected stores leaves those sums fixed. The surviving
+totals determine the combined amount for each item and leave its
+allocation across the two stores open. A positive subtotal allows
+multiple nonnegative splits.
+
+The allocation baseline subtracts the surviving forecasts from each
+retained state/item total. For the same-state pair, it divides each
+residual using shares from the last 28 days of training sales, with
+equal shares when the two stores have zero combined sales. The negative
+residuals are counted in the table. Both methods use the same surviving
+forecasts. Subtotal RMSSE scores each item's combined forecast across
+the two missing stores, using a scale calculated from its training sum.
+
+| Holdout days | Stores | Method | Hidden RMSSE | Subtotal RMSSE | Negative residual cells | Negative forecast cells |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 1582–1609 | CA_1 + TX_1 | Subtotal allocation | 0.9202 | 0.9439 | 24,192 | 24,268 |
+| 1582–1609 | CA_1 + TX_1 | Bounded MinT | **0.8305** | **0.8580** | — | 0 |
+| 1582–1609 | CA_1 + CA_2 | Subtotal allocation | 0.8087 | 0.8647 | 5,964 | 10,828 |
+| 1582–1609 | CA_1 + CA_2 | Bounded MinT | **0.8084** | **0.8283** | — | 0 |
+| 1772–1799 | CA_1 + TX_1 | Subtotal allocation | 0.8894 | 0.9294 | 26,040 | 26,284 |
+| 1772–1799 | CA_1 + TX_1 | Bounded MinT | **0.7991** | **0.8428** | — | 0 |
+| 1772–1799 | CA_1 + CA_2 | Subtotal allocation | **0.7740** | 0.8788 | 5,508 | 10,080 |
+| 1772–1799 | CA_1 + CA_2 | Bounded MinT | 0.7861 | **0.8487** | — | 0 |
+
+Both methods returned complete forecasts and satisfied the aggregation
+sums to numerical tolerance. Bounded MinT produced nonnegative forecasts
+and lower subtotal RMSSE in all four cases. In the second same-state
+outage, the history-based split gave lower error on the individual
+stores. This is a case where the subtotal and its split favor different
+methods.
+
+## Scope
 
 The comparisons cover simulated one-store outages on two item samples
-and the full M5 panel. Outages in the same window share forecasts and
-sales, so the paired counts describe these runs. A multi-store outage is
-the next test of which missing values the surviving totals can identify.
+and the full M5 panel, and two full-panel store pairs. Outages in the
+same window share forecasts and sales, so the paired counts describe
+these runs.
 
 ## Reproduce
 
 The benchmark CLI runs on synthetic sales without a download. The M5
-commands reproduce both samples and the two full-panel windows.
-See [setup and commands](forecasting_experiments.md#store-forecast-outages).
+commands reproduce both samples and the single-store and paired outages
+in the two full-panel windows. See
+[single-store setup](forecasting_experiments.md#store-forecast-outages) and
+[two-store commands](forecasting_experiments.md#two-store-outages).
